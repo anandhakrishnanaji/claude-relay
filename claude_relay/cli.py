@@ -44,6 +44,56 @@ def _port_in_use(host: str, port: int) -> bool:
     return False
 
 
+def _settings(host: str) -> List[str]:
+    """The settings that decide which requests succeed, plus warnings about them."""
+    from claude_relay import constants
+    from claude_relay.models import get_default_model
+
+    hosts = ",".join(constants.ALLOWED_HOSTS)
+    aliases = ",".join(f"{k}={v}" for k, v in constants.MODEL_ALIASES.items()) or "none"
+    lines = [
+        f"  Default model:      {get_default_model()}",
+        f"  Allowed hosts:      {hosts}",
+        f"  Model aliases:      {aliases}",
+        f"  Tools:              {'allowed (ALLOW_TOOLS)' if constants.ALLOW_TOOLS else 'off'}",
+        f"  CORS origins:       {','.join(constants.CORS_ORIGINS) or 'none'}",
+        f"  Concurrent runs:    {constants.MAX_CONCURRENT_RUNS}",
+    ]
+    if not _is_loopback(host) and constants.ALLOWED_HOSTS == constants.DEFAULT_ALLOWED_HOSTS:
+        lines.append(
+            "  NOTE: ALLOWED_HOSTS is the localhost default; clients that reach this server by "
+            "another name (LAN IP, container or Tailscale name) get 400 Invalid host header."
+        )
+    return lines
+
+
+def doctor(host: str) -> int:
+    """Check the login and settings without starting the server; 0 when all is well."""
+    import asyncio
+
+    from claude_relay.auth import validate_claude_code_auth
+    from claude_relay.completion import claude_cli
+
+    print(f"claude-relay {_version()} doctor")
+    print("\n".join(_settings(host)))
+    ok = True
+    valid, info = validate_claude_code_auth()
+    print(f"  Auth method:        {info.get('method')} ({'valid' if valid else 'INVALID'})")
+    for error in info.get("errors", []):
+        print(f"    - {error}")
+    ok = ok and valid
+    if info.get("method") == "claude_cli":
+        logged_in = asyncio.run(claude_cli.verify_cli())
+        print(f"  Claude Code login:  {'logged in' if logged_in else 'NOT logged in'}")
+        if not logged_in:
+            print("    Run `claude auth login` on this host, or set CLAUDE_CODE_OAUTH_TOKEN.")
+        ok = ok and logged_in
+    if not _is_loopback(host) and not os.getenv("API_KEY"):
+        print(f"  WARNING: {host} is not loopback and no API key is set.")
+    print("OK" if ok else "Problems found; see above.")
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="claude-relay",
@@ -52,6 +102,12 @@ def build_parser() -> argparse.ArgumentParser:
             "Settings come from flags, then environment variables, then a .env file "
             "in the current directory."
         ),
+    )
+    parser.add_argument(
+        "command",
+        nargs="?",
+        choices=["doctor"],
+        help="doctor: check the Claude Code login and settings, then exit",
     )
     parser.add_argument(
         "--host",
@@ -98,6 +154,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     host = args.host or os.getenv("CLAUDE_WRAPPER_HOST") or "127.0.0.1"
     port = args.port if args.port is not None else int(os.getenv("PORT", "8000"))
 
+    if args.command == "doctor":
+        sys.exit(doctor(host))
+
     if _port_in_use(host, port):
         sys.exit(f"claude-relay: port {port} on {host} is already in use; pick another with --port")
 
@@ -110,6 +169,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(f"  API key:            {api_key}")
     elif api_key:
         print("  API key:            required (from --api-key or API_KEY)")
+    print("\n".join(_settings(host)))
     if not _is_loopback(host) and not api_key:
         print(
             f"  WARNING: listening on {host} without an API key. Anyone who can reach this "

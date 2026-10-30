@@ -6,7 +6,7 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <meta name="color-scheme" content="light dark">
         <title>claude-relay: Claude Code API server</title>
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css">
         <style>
             :root {
                 --pico-font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -321,9 +321,10 @@
                 });
             });
 
-            const quickstartCode = `curl -X POST http://localhost:8000/v1/chat/completions \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "claude-sonnet-4-5-20250929", "messages": [{"role": "user", "content": "Hello!"}]}'`;
+            // This server's own address (no string.Template dollar signs in this file)
+            const quickstartCode = 'curl -X POST ' + location.origin + '/v1/chat/completions \\\n' +
+                '  -H "Content-Type: application/json" \\\n' +
+                '  -d \'{"model": "sonnet", "messages": [{"role": "user", "content": "Hello!"}]}\'';
 
             async function highlightQuickstart() {
                 const theme = isDark() ? darkTheme : lightTheme;
@@ -339,7 +340,7 @@
             highlightQuickstart();
         </script>
         <script>
-            const quickstartText = 'curl -X POST http://localhost:8000/v1/chat/completions -H "Content-Type: application/json" -d \'{"model": "claude-sonnet-4-5-20250929", "messages": [{"role": "user", "content": "Hello!"}]}\'';
+            const quickstartText = 'curl -X POST ' + location.origin + '/v1/chat/completions -H "Content-Type: application/json" -d \'{"model": "sonnet", "messages": [{"role": "user", "content": "Hello!"}]}\'';
 
             function copyQuickstart() {
                 if (navigator.clipboard && navigator.clipboard.writeText) {

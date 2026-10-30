@@ -10,7 +10,6 @@ from fastapi.testclient import TestClient
 import claude_relay.completion as completion
 from claude_relay.app import app
 from claude_relay import constants
-from claude_relay.constants import CLAUDE_TOOLS
 
 MODEL = "claude-haiku-4-5-20251001"
 
@@ -74,8 +73,8 @@ def test_string_input():
     assert opts["prompt"] == "Human: Say hi"
     assert opts["system_prompt"] is None
     assert opts["max_turns"] == 1
-    assert opts["disallowed_tools"] == CLAUDE_TOOLS
-    assert opts["allowed_tools"] is None and opts["permission_mode"] is None
+    assert opts["tools"] == []
+    assert opts.get("allowed_tools") is None and opts.get("permission_mode") is None
 
 
 def test_message_list_input_and_instructions():

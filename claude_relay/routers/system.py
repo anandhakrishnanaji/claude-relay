@@ -1,5 +1,6 @@
 """Health, version, auth status and the landing page."""
 
+import html
 import os
 from importlib.resources import files
 from string import Template
@@ -50,7 +51,7 @@ async def root():
         version=__version__,
         status_color=status_color,
         status_text=status_text,
-        auth_method=auth_method,
+        auth_method=html.escape(auth_method),
     )
     return HTMLResponse(content=html_content)
 
@@ -63,6 +64,7 @@ async def get_auth_status(
     """Get Claude Code authentication status."""
     await verify_api_key(request, credentials)
     from claude_relay.auth import auth_manager, last_auth_failure
+    from claude_relay.completion import last_rate_limit
 
     auth_info = get_claude_code_auth_info()
     active_api_key = auth_manager.get_api_key()
@@ -70,6 +72,7 @@ async def get_auth_status(
     return {
         "claude_code_auth": auth_info,
         "last_auth_failure": last_auth_failure,
+        "last_rate_limit": last_rate_limit,
         "server_info": {
             "api_key_required": bool(active_api_key),
             "api_key_source": "environment" if os.getenv("API_KEY") else "none",

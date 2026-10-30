@@ -115,3 +115,30 @@ def test_uvicorn_target_exposes_the_app():
     from claude_relay.main import app as main_app
 
     assert main_app is app
+
+
+class TestDoctor:
+    def _doctor(self, valid, logged_in=True):
+        from unittest.mock import AsyncMock, patch
+
+        import claude_relay.auth as auth
+        import claude_relay.completion as completion
+        from claude_relay.cli import doctor
+
+        info = {"method": "claude_cli", "errors": [] if valid else ["no login"]}
+        with (
+            patch.object(auth, "validate_claude_code_auth", return_value=(valid, info)),
+            patch.object(completion.claude_cli, "verify_cli", AsyncMock(return_value=logged_in)),
+        ):
+            return doctor("127.0.0.1")
+
+    def test_ok(self, capsys):
+        assert self._doctor(True) == 0
+        assert "OK" in capsys.readouterr().out
+
+    def test_invalid_auth_fails(self):
+        assert self._doctor(False) == 1
+
+    def test_cli_not_logged_in_fails(self, capsys):
+        assert self._doctor(True, logged_in=False) == 1
+        assert "claude auth login" in capsys.readouterr().out

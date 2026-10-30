@@ -19,7 +19,6 @@ import claude_relay.middleware as middleware
 from claude_relay.session_manager import session_manager
 from claude_relay import constants
 from claude_relay.constants import (
-    CLAUDE_TOOLS,
     DEFAULT_ALLOWED_HOSTS,
     DEFAULT_ALLOWED_TOOLS,
     parse_allowed_hosts,
@@ -208,7 +207,7 @@ class TestToolGate:
         payload = {k: v for k, v in self.CHAT.items() if k != "enable_tools"}
         response, opts = self._post("/v1/chat/completions", payload, allow_tools=False)
         assert response.status_code == 200
-        assert opts["disallowed_tools"] == CLAUDE_TOOLS
+        assert opts["tools"] == []
 
     @pytest.mark.parametrize("stream", [False, True])
     def test_headers_cannot_reenable_tools(self, stream):
@@ -221,7 +220,7 @@ class TestToolGate:
             "/v1/chat/completions", {**payload, "stream": stream}, False, headers
         )
         assert response.status_code == 200
-        assert opts["disallowed_tools"] == CLAUDE_TOOLS
+        assert opts["tools"] == []
         assert opts.get("allowed_tools") is None
         assert opts.get("permission_mode") is None
 

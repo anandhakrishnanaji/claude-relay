@@ -10,8 +10,10 @@ Tests patch the two names the module looks up at call time:
 ``completion.validate_claude_code_auth`` and ``completion.claude_cli``.
 """
 
+import asyncio
 import logging
 import os
+import time
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Dict, List, Mapping, Optional, Union
@@ -20,7 +22,7 @@ from claude_relay import constants
 from claude_relay import usage as sdk_usage
 from claude_relay.auth import record_auth_failure, validate_claude_code_auth
 from claude_relay.claude_cli import ClaudeCodeCLI
-from claude_relay.constants import CLAUDE_TOOLS, DEFAULT_ALLOWED_TOOLS
+from claude_relay.constants import DEFAULT_ALLOWED_TOOLS
 from claude_relay.message_adapter import MessageAdapter
 from claude_relay.models import Message
 from claude_relay.parameter_validator import ParameterValidator
@@ -37,20 +39,37 @@ TOOLS_DISABLED_MESSAGE = (
     "requests to run Claude Code tools (Bash, Write, Edit) with permissions bypassed."
 )
 
+# Each run is a CLI subprocess; past this many, requests wait for a free slot
+_run_slots = asyncio.Semaphore(constants.MAX_CONCURRENT_RUNS)
+RUN_QUEUE_TIMEOUT = 60  # seconds a request may wait for a slot before a 503
+
+# The CLI's latest subscription quota report (status, rate_limit_type, resets_at, utilization)
+last_rate_limit: Optional[Dict[str, Any]] = None
+
 
 class CompletionError(Exception):
     """A request that failed, with its HTTP status and what kind of failure it was.
 
     kind is one of: claude_cli_not_authenticated (401), model_not_found (400),
-    tools_disabled (403), auth_not_configured (503), rate_limit (429),
-    upstream_error (502), internal_error (500).
+    invalid_request (400), tools_disabled (403), auth_not_configured (503), server_busy (503),
+    rate_limit (429), upstream_error (502), internal_error (500).
+    retry_after: seconds until a retry can succeed, sent as Retry-After.
     """
 
-    def __init__(self, status: int, kind: str, message: str):
+    def __init__(
+        self,
+        status: int,
+        kind: str,
+        message: str,
+        retry_after: Optional[int] = None,
+        param: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status = status
         self.kind = kind
         self.message = message
+        self.retry_after = retry_after
+        self.param = param  # the request field at fault, for invalid_request (400)
 
 
 def claude_login_error(failure: str) -> CompletionError:
@@ -82,8 +101,29 @@ def classify_sdk_error(chunks: List[Dict[str, Any]]) -> Optional[CompletionError
         return claude_login_error(error["auth_failure"])
     if error.get("code") == "model_not_found":
         return CompletionError(400, "model_not_found", error["message"])
-    kind = "rate_limit" if error["status"] == 429 else "upstream_error"
-    return CompletionError(error["status"], kind, error["message"])
+    if error["status"] == 429:
+        resets_at = (last_rate_limit or {}).get("resets_at")
+        retry_after = max(0, int(resets_at - time.time())) if resets_at else None
+        return CompletionError(429, "rate_limit", error["message"], retry_after)
+    return CompletionError(error["status"], "upstream_error", error["message"])
+
+
+def record_rate_limit(info: Any) -> None:
+    """Keep the CLI's RateLimitInfo for /v1/auth/status and Retry-After."""
+    global last_rate_limit
+    fields = ("status", "rate_limit_type", "resets_at", "utilization")
+    last_rate_limit = {name: getattr(info, name, None) for name in fields}
+    if last_rate_limit["status"] != "allowed":
+        logger.warning(f"Claude subscription rate limit: {last_rate_limit}")
+
+
+def text_delta(event: Any) -> Optional[str]:
+    """The text in a raw Anthropic stream event, if it is a text delta."""
+    if isinstance(event, dict) and event.get("type") == "content_block_delta":
+        delta = event.get("delta") or {}
+        if delta.get("type") == "text_delta":
+            return delta.get("text")
+    return None
 
 
 @dataclass
@@ -130,10 +170,39 @@ class Run:
 
     async def stream(self) -> AsyncIterator[Union[str, Completion]]:
         """Yield text deltas, then the Completion; raise CompletionError on failure."""
+        try:
+            await asyncio.wait_for(_run_slots.acquire(), RUN_QUEUE_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise CompletionError(
+                503,
+                "server_busy",
+                f"All {constants.MAX_CONCURRENT_RUNS} Claude Code runs are busy; retry shortly.",
+                retry_after=5,
+            ) from None
+        try:
+            async for item in self._stream():
+                yield item
+        finally:
+            _run_slots.release()
+
+    async def _stream(self) -> AsyncIterator[Union[str, Completion]]:
         chunks: List[Dict[str, Any]] = []
+        started = time.monotonic()
+        first_delta = None
+        streamed = False  # token deltas already sent the current message's text
         try:
             async with aclosing(claude_cli.run_completion(**self.args, stream=True)) as sdk:
                 async for chunk in sdk:
+                    if "event" in chunk:  # StreamEvent: a token delta, not a whole message
+                        text = text_delta(chunk["event"])
+                        if text:
+                            streamed = True
+                            first_delta = first_delta or time.monotonic()
+                            yield text
+                        continue
+                    if chunk.get("rate_limit_info"):
+                        record_rate_limit(chunk["rate_limit_info"])
+                        continue
                     chunks.append(chunk)
                     self.model = sdk_usage.extract_model(chunks, self.model)
                     # Skip the CLI's own error text (reported below) and the ResultMessage,
@@ -141,11 +210,23 @@ class Run:
                     if chunk.get("error") or sdk_usage.find_result_message([chunk]):
                         continue
                     text = claude_cli.parse_claude_message([chunk])
-                    if text:
+                    if text and not streamed:
+                        first_delta = first_delta or time.monotonic()
                         yield text
+                    if isinstance(chunk.get("content"), list):
+                        streamed = False
         except Exception as e:
             logger.error(f"Claude Code run failed: {e}")
             raise CompletionError(500, "internal_error", str(e)) from e
+        result = sdk_usage.find_result_message(chunks) or {}
+        usage = sdk_usage.extract_usage(chunks) or {}
+        logger.info(
+            f"run model={self.model} ms={int((time.monotonic() - started) * 1000)} "
+            f"first_delta_ms={int((first_delta - started) * 1000) if first_delta else None} "
+            f"in={usage.get('input_tokens')} out={usage.get('output_tokens')} "
+            f"cache_read={usage.get('cache_read_input_tokens')} turns={result.get('num_turns')} "
+            f"stop={sdk_usage.extract_stop_reason(chunks)} error={bool(result.get('is_error'))}"
+        )
         error = classify_sdk_error(chunks)
         if error:
             raise error
@@ -221,12 +302,7 @@ def prepare(
     else:
         # The prompt may carry untrusted text; with tools on it would drive an agent
         # that can run Bash with permissions bypassed
-        tools = {
-            "max_turns": 1,
-            "allowed_tools": None,
-            "disallowed_tools": CLAUDE_TOOLS,
-            "permission_mode": None,
-        }
+        tools = {"max_turns": 1, "tools": []}
 
     messages, session_id = session_manager.process_messages(messages, session_id)
     prompt, system_prompt = MessageAdapter.messages_to_prompt(messages)

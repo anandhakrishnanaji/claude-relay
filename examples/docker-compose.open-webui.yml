@@ -1,0 +1,38 @@
+# claude-relay + Open WebUI. Open WebUI calls the relay over the compose network.
+#
+#   export CLAUDE_RELAY_API_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
+#   docker compose -f examples/docker-compose.open-webui.yml up -d
+#
+# Then open http://localhost:3000. The relay needs a Claude Code login in ~/.claude
+# (run `claude auth login` on the host first).
+services:
+  claude-wrapper:
+    image: ghcr.io/anandhakrishnanaji/claude-relay:latest
+    volumes:
+      # Read-write: the CLI refreshes its OAuth token in place
+      - ~/.claude:/home/app/.claude
+    environment:
+      - CLAUDE_CONFIG_DIR=/home/app/.claude
+      - API_KEY=${CLAUDE_RELAY_API_KEY:?set CLAUDE_RELAY_API_KEY}
+      # Open WebUI reaches the relay as http://claude-wrapper:8000
+      - ALLOWED_HOSTS=localhost,127.0.0.1,claude-wrapper
+    # Only this machine can reach the relay directly
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    depends_on:
+      - claude-wrapper
+    ports:
+      - "127.0.0.1:3000:8080"
+    environment:
+      - OPENAI_API_BASE_URL=http://claude-wrapper:8000/v1
+      - OPENAI_API_KEY=${CLAUDE_RELAY_API_KEY:?set CLAUDE_RELAY_API_KEY}
+      # Use the cheap model for Open WebUI's background title, tag and follow-up requests
+      - TASK_MODEL_EXTERNAL=haiku
+    volumes:
+      - open-webui:/app/backend/data
+
+volumes:
+  open-webui:

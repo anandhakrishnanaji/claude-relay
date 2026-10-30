@@ -166,6 +166,18 @@ ALLOWED_HOSTS = parse_allowed_hosts(os.getenv("ALLOWED_HOSTS"))
 # and Edit with permissions bypassed, so a request is enough to run code here.
 ALLOW_TOOLS = os.getenv("ALLOW_TOOLS", "false").lower() in ("true", "1", "yes", "on")
 
+# 400 for requests using fields this server would silently ignore (tools, response_format, ...).
+# Off by default: agent clients such as OpenClaw always send tools and work with text replies.
+REJECT_UNSUPPORTED_PARAMS = os.getenv("REJECT_UNSUPPORTED_PARAMS", "false").lower() in (
+    "true",
+    "1",
+    "yes",
+    "on",
+)
+
+# Most Claude Code CLI subprocesses running at once; further requests queue.
+MAX_CONCURRENT_RUNS = max(1, int(os.getenv("MAX_CONCURRENT_RUNS", "4")))
+
 # Debug logging of requests and responses, and extra detail in 422 bodies.
 DEBUG_MODE = os.getenv("DEBUG_MODE", "false").lower() in ("true", "1", "yes", "on")
 VERBOSE = os.getenv("VERBOSE", "false").lower() in ("true", "1", "yes", "on")
