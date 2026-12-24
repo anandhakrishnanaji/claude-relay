@@ -220,7 +220,7 @@ By default, Claude Code runs in an **isolated temporary directory** to prevent i
 **Important Notes:**
 - The temporary directory is automatically cleaned up when the server stops
 - This prevents Claude Code from accidentally modifying the wrapper's own code
-- Cross-platform compatible (Windows, macOS, Linux)
+- Runs on macOS and Linux; Windows is untested
 
 ### 🔐 **API Security Configuration**
 
@@ -341,7 +341,7 @@ docker run -d --name claude-relay --restart unless-stopped \
 - To give Claude a workspace, add `-v /path/to/project:/workspace -e CLAUDE_CWD=/workspace`.
 - `-p 127.0.0.1:8000:8000` keeps it local. If you publish the port more widely, add `-e API_KEY=...`.
 
-The image is built from the `Dockerfile` in the repo root, with the dependency versions pinned in `poetry.lock`. The included `docker-compose.yml` builds the same image.
+The image is built from the `Dockerfile` in the repo root, with the dependency versions pinned in `poetry.lock`. The included `docker-compose.yml` builds the same image. [`examples/docker-compose.open-webui.yml`](examples/docker-compose.open-webui.yml) runs it together with Open WebUI.
 
 ### Environment Variables
 
@@ -359,6 +359,8 @@ The image is built from the `Dockerfile` in the repo root, with the dependency v
 | `MAX_SESSIONS` | Most sessions kept in memory at once. Creating one more evicts the least recently used. | `1000` |
 | `SESSION_TTL_MINUTES` | Minutes of inactivity before a session expires. | `60` |
 | `MAX_SESSION_MESSAGES` | Most messages a session keeps; the oldest non-system messages are dropped first. | `200` |
+| `MAX_CONCURRENT_RUNS` | Most Claude Code runs (one CLI process each) at once. Further requests wait up to 60 seconds for a slot, then get a 503 with `Retry-After`. | `4` |
+| `REJECT_UNSUPPORTED_PARAMS` | Return a 400 for requests using `tools`, `functions`, a forced `tool_choice` or a non-text `response_format` (Anthropic: `tools`, a forced `tool_choice`) instead of answering in plain text with a logged warning. | `false` |
 | `ALLOW_TOOLS` | Honour `"enable_tools": true` in requests. Tools run Bash/Write/Edit with permissions bypassed. When off, such requests get a 403. | `false` |
 | `CLAUDE_AUTH_METHOD` | Auth method: `cli`, `api_key`, `bedrock`, `vertex` | auto-detect |
 | `ANTHROPIC_API_KEY` | Direct Anthropic API key. Optional — also unlocks live `/v1/models` discovery and dynamic latest-Sonnet default. Not required when using Bedrock, Vertex, or Claude CLI subscription auth. | - |
@@ -482,6 +484,20 @@ for event in client.responses.create(model="claude-sonnet-4-6", input="Hi", stre
 ```
 
 `/v1/responses` takes `input` as a string or a list of messages (text parts only; images and files are dropped), `instructions` as the system prompt, and `stream`. It is stateless and text only: requests with `tools`, `tool_choice: "required"`, `previous_response_id` or `conversation` get HTTP 400, so send the whole conversation in `input` each time. `max_output_tokens`, `temperature`, `top_p` and `reasoning` are accepted but not applied.
+
+## Connecting clients
+
+Any client with a custom OpenAI base URL works. Use `sonnet`, `opus` or `haiku` as the model name (or map the client's names with `MODEL_ALIASES`), and the API key if the server has one (any non-empty string otherwise).
+
+| Client | Setting |
+|---|---|
+| **Open WebUI** | Admin Settings → Connections → OpenAI: URL `http://<host>:8000/v1`. In Docker, use the relay's service name and add it to `ALLOWED_HOSTS`; see [`examples/docker-compose.open-webui.yml`](examples/docker-compose.open-webui.yml). Set the task model (titles, tags, follow-ups) to `haiku` so background requests use the cheap model. |
+| **Continue** | In `config.yaml`, a model with `provider: openai`, `model: sonnet`, `apiBase: http://localhost:8000/v1`. |
+| **Aider** | `OPENAI_API_BASE=http://localhost:8000/v1 OPENAI_API_KEY=<key> aider --model openai/sonnet` |
+| **LangChain** | `ChatOpenAI(base_url="http://localhost:8000/v1", api_key="<key>", model="sonnet")`, or `ChatAnthropic(base_url="http://localhost:8000", ...)`. Tool-calling agents need function calling, which isn't supported yet. |
+| **n8n** | An OpenAI credential with Base URL `http://<host>:8000/v1`. From the n8n container, use an address it can reach and add that name to `ALLOWED_HOSTS`. |
+
+Cursor sends custom base URLs through its own servers, so it can't reach a server on `localhost`.
 
 ## Supported Models
 
@@ -620,45 +636,32 @@ See `examples/session_continuity.py` for comprehensive Python examples and `exam
 - `DELETE /v1/sessions/{session_id}` - Delete a specific session
 - `GET /v1/sessions/stats` - Get session manager statistics
 
-## Limitations & Roadmap
+## Limitations
 
-### 🚫 **Current Limitations**
-- **Images in messages** are converted to text placeholders
-- **Function calling** not supported (tools work automatically based on prompts)
-- **OpenAI parameters** not yet mapped: `temperature`, `top_p`, `max_tokens`, `logit_bias`, `presence_penalty`, `frequency_penalty`
-- **Multiple responses** (`n > 1`) not supported
-
-### 🛣 **Planned Enhancements** 
-- [ ] **Tool configuration** - allowed/disallowed tools endpoints  
-- [ ] **OpenAI parameter mapping** - temperature, top_p, max_tokens support
-- [ ] **Enhanced streaming** - better chunk handling
-- [ ] **MCP integration** - Model Context Protocol server support
-
-### ✅ **Recent Improvements (v2.2.0)**
-- **Interactive Landing Page**: API explorer with live endpoint testing
-- **Anthropic Messages API**: Native `/v1/messages` endpoint
-- **Explicit Auth Selection**: `CLAUDE_AUTH_METHOD` env var
-- **Tool Execution Fix**: `enable_tools: true` now works correctly
-
-### ✅ **v2.0.0 - v2.1.0 Features**
-- Claude Agent SDK v0.1.18 with bundled CLI
-- Multi-provider auth (CLI, API key, Bedrock, Vertex AI)
-- Session continuity and management
-- Real-time cost and token tracking
-- System prompt support
+- **No OpenAI function calling or JSON mode.** Requests with `tools`, `functions`, a forced `tool_choice` or a non-text `response_format` are answered in plain text and the server logs a warning. Set `REJECT_UNSUPPORTED_PARAMS=true` to return a 400 instead.
+- **Sampling parameters** (`temperature`, `top_p`, `max_tokens`, penalties, `logit_bias`) are accepted but Claude Code doesn't apply them exactly.
+- **Images in messages** are converted to text placeholders.
+- **Multiple responses** (`n > 1`) are not supported.
+- **Sessions** live in memory and are lost when the server restarts.
 
 ## Troubleshooting
 
-1. **Claude CLI not found**: claude-relay runs the CLI bundled with `claude-agent-sdk`, or `claude` on `PATH` if the SDK has none. Reinstall claude-relay, or check `which claude`.
+Start with `claude-relay doctor`. It prints the settings that decide which requests succeed (allowed hosts, model aliases, tools, CORS) and checks the Claude Code login without making a model call. It exits non-zero when the login is missing.
 
-2. **Authentication errors**:
+1. **400 Invalid host header**: the client reaches the server by a name that isn't in `ALLOWED_HOSTS` (a LAN IP, a container name, a Tailscale name). Add it, e.g. `ALLOWED_HOSTS=localhost,127.0.0.1,claude-wrapper,*.ts.net`.
+
+2. **400 for a `gpt-*` model**: map the name with `MODEL_ALIASES`, e.g. `gpt-4o=sonnet,gpt-4o-mini=haiku`.
+
+3. **Claude CLI not found**: claude-relay runs the CLI bundled with `claude-agent-sdk`, or `claude` on `PATH` if the SDK has none. Reinstall claude-relay, or check `which claude`.
+
+4. **Authentication errors**:
    ```bash
    # Shows whether the CLI is logged in (no model call); claude-relay runs this at startup
    claude auth status
    # If it says "loggedIn": false, run: claude auth login
    ```
 
-3. **Timeout errors**:
+5. **Timeout errors**:
    - Increase `MAX_TIMEOUT` in `.env`
    - Note: Claude Code can take time for complex requests
 
@@ -685,10 +688,10 @@ curl http://localhost:8000/v1/auth/status | python -m json.tool
 For your own personal use on your own machine, yes: run `claude auth login` on the host, start claude-relay, and point the OpenAI SDK's `base_url` at `http://<host>:8000/v1`. Don't let other people or apps use it through your subscription; Anthropic [doesn't allow](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) routing other users' requests through Pro/Max credentials. Read [Terms Compliance](#terms-compliance) first.
 
 ### Does it support streaming?
-Yes, on all three: pass `"stream": true` to get server-sent events. `/v1/messages` streams Anthropic events (`message_start` ... `message_stop`), so `client.messages.stream(...)` in the Anthropic SDK works. Claude Code hands over whole messages, so a short answer usually arrives as one text delta.
+Yes, on all three: pass `"stream": true` to get server-sent events. `/v1/messages` streams Anthropic events (`message_start` ... `message_stop`), so `client.messages.stream(...)` in the Anthropic SDK works. Text arrives token by token as Claude writes it.
 
 ### Does it support OpenAI function calling?
-No. OpenAI-style `tools`/function calling is not mapped. Claude Code's own tools (Bash, Read, Write and others) can be turned on per request with `"enable_tools": true` once the server sets `ALLOW_TOOLS=true`.
+Not yet. OpenAI-style `tools` are not mapped: Claude answers in plain text and the server logs a warning (or returns a 400 with `REJECT_UNSUPPORTED_PARAMS=true`). Claude Code's own tools (Bash, Read, Write and others) can be turned on per request with `"enable_tools": true` once the server sets `ALLOW_TOOLS=true`.
 
 ### Which models can I use?
 Any model Claude Code accepts, such as `sonnet`, `claude-opus-5-5` and `claude-haiku-4-5-20251001`. Map other names (e.g. `gpt-4o`) with `MODEL_ALIASES`. With `ANTHROPIC_API_KEY` set, `/v1/models` returns Anthropic's live list. See [Supported Models](#supported-models).

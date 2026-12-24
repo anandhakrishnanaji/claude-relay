@@ -115,6 +115,7 @@ class ClaudeCodeCLI:
         model: Optional[str] = None,
         stream: bool = True,
         max_turns: int = 10,
+        tools: Optional[List[str]] = None,
         allowed_tools: Optional[List[str]] = None,
         disallowed_tools: Optional[List[str]] = None,
         permission_mode: Optional[str] = None,
@@ -138,6 +139,11 @@ class ClaudeCodeCLI:
                 cwd=self.cwd,
                 setting_sources=list(CLAUDE_SETTING_SOURCES),
                 env=dict(self.claude_env_vars or {}),
+                # The prompt can carry untrusted text: don't expand @path mentions (which
+                # attach any readable file, e.g. the CLI's credentials) or slash commands
+                verbatim_prompts=True,
+                # StreamEvents with token deltas, for streaming responses
+                include_partial_messages=True,
             )
 
             # Set model if specified
@@ -160,7 +166,10 @@ class ClaudeCodeCLI:
                 # Use Claude Code preset to maintain expected behavior
                 options.system_prompt = {"type": "preset", "preset": "claude_code"}
 
-            # Set tool restrictions
+            # Set tool restrictions. tools=[] removes every built-in tool; a deny list
+            # misses tools added by newer CLI versions.
+            if tools is not None:
+                options.tools = tools
             if allowed_tools:
                 options.allowed_tools = allowed_tools
             if disallowed_tools:

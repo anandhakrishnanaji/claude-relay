@@ -1,12 +1,14 @@
 """POST /v1/messages (Anthropic Messages)."""
 
 import json
+import logging
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials
 
+from claude_relay import constants
 from claude_relay import usage as sdk_usage
 from claude_relay.auth import security, verify_api_key
 from claude_relay.completion import CompletionError, Run, prepare
@@ -21,6 +23,7 @@ from claude_relay.models import (
 from claude_relay.rate_limiter import rate_limit_endpoint
 from claude_relay.routers.streaming import start_stream
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -98,6 +101,11 @@ async def anthropic_messages(
 
     system = request_body.system_text()
     messages = [Message(role="system", content=system)] if system else []
+    rejection = request_body.unsupported()
+    if rejection and constants.REJECT_UNSUPPORTED_PARAMS:
+        raise CompletionError(400, "invalid_request", rejection[1], param=rejection[0])
+    if rejection:
+        logger.warning(f"Ignoring unsupported '{rejection[0]}': {rejection[1]}")
     run = prepare(
         model=request_body.model,
         messages=messages + request_body.to_openai_messages(),

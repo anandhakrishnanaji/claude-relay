@@ -25,6 +25,7 @@ _OPENAI_ERROR_TYPES = {
     "claude_cli_not_authenticated": "authentication_error",
     "model_not_found": "invalid_request_error",
     "tools_disabled": "permission_error",
+    "invalid_request": "invalid_request_error",
 }
 
 ANTHROPIC_ERROR_TYPES = {
@@ -45,6 +46,8 @@ def openai_error(exc: CompletionError) -> Dict[str, Any]:
     error = {"message": exc.message, "type": _OPENAI_ERROR_TYPES[exc.kind], "code": exc.kind}
     if exc.kind == "model_not_found":
         error["param"] = "model"
+    if exc.param:
+        error["param"] = exc.param
     return {"error": error}
 
 
@@ -128,7 +131,8 @@ async def completion_error_handler(request: Request, exc: CompletionError):
         content = anthropic_error(exc.status, exc.message)
     else:
         content = openai_error(exc)
-    return JSONResponse(status_code=exc.status, content=content)
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else None
+    return JSONResponse(status_code=exc.status, content=content, headers=headers)
 
 
 async def http_exception_handler(request: Request, exc: HTTPException):

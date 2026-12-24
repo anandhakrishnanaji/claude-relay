@@ -127,16 +127,15 @@ class TestAnthropicMessagesToolGating:
         return response, captured
 
     def test_tools_disabled_by_default(self):
-        from claude_relay.constants import CLAUDE_TOOLS
 
         response, opts = self._post(
             {"model": "claude-haiku-4-5-20251001", "messages": [{"role": "user", "content": "hi"}]}
         )
         assert response.status_code == 200
         assert opts["max_turns"] == 1
-        assert opts["disallowed_tools"] == CLAUDE_TOOLS
-        assert opts["permission_mode"] is None
-        assert opts["allowed_tools"] is None
+        assert opts["tools"] == []
+        assert opts.get("permission_mode") is None
+        assert opts.get("allowed_tools") is None
 
     def test_tools_enabled_on_request(self):
         from claude_relay.constants import DEFAULT_ALLOWED_TOOLS

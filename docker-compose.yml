@@ -14,6 +14,11 @@ services:
       - PORT=8000
       # Keep the CLI config (.claude.json) inside the mounted dir
       - CLAUDE_CONFIG_DIR=/home/app/.claude
+      # Host names clients use to reach the server; other names get 400 Invalid host header.
+      # Add your LAN IP or Tailscale name (e.g. *.ts.net) if clients use those.
+      - ALLOWED_HOSTS=localhost,127.0.0.1,claude-wrapper
+      # Set a key if the port is reachable from other machines
+      # - API_KEY=change-me
       # Uncomment to let requests with "enable_tools": true run Bash/Write/Edit
       # - ALLOW_TOOLS=true
       # Optional: Set Claude's working directory (defaults to isolated temp dir)

@@ -196,6 +196,34 @@ class ChatCompletionRequest(BaseModel):
     reasoning_effort: Optional[Literal["none", "minimal", "low", "medium", "high", "xhigh"]] = (
         Field(default=None, description="Mapped to Claude's effort level")
     )
+    # Accepted only so unsupported uses can be rejected (see unsupported()) instead of dropped
+    tools: Optional[List[Any]] = None
+    tool_choice: Optional[Union[str, Dict[str, Any]]] = None
+    functions: Optional[List[Any]] = None
+    function_call: Optional[Union[str, Dict[str, Any]]] = None
+    response_format: Optional[Dict[str, Any]] = None
+
+    def unsupported(self) -> Optional[tuple]:
+        """(param, message) for a field this server would silently answer wrong, else None.
+
+        Empty or no-op values (tools: [], tool_choice: "auto", response_format text) pass.
+        """
+        if self.tools or self.functions:
+            param = "tools" if self.tools else "functions"
+            return param, (
+                f"Function calling ('{param}') is not supported by this server; Claude would "
+                "answer in plain text instead of calling your tools. Remove it from the request."
+            )
+        if isinstance(self.tool_choice, dict) or self.tool_choice == "required":
+            return "tool_choice", "tool_choice requires tools, which this server does not support."
+        if isinstance(self.function_call, dict):
+            return "function_call", "function_call requires functions, which are not supported."
+        if self.response_format and self.response_format.get("type", "text") != "text":
+            return "response_format", (
+                f"response_format type '{self.response_format.get('type')}' is not supported; "
+                "only text responses are. Ask for JSON in the prompt instead."
+            )
+        return None
 
     @field_validator("n")
     @classmethod
@@ -439,6 +467,20 @@ class AnthropicMessagesRequest(BaseModel):
         default=False,
         description="Enable Claude Code tools (Read, Write, Bash, etc.) - disabled by default",
     )
+    # Accepted only so unsupported uses can be rejected (see unsupported()) instead of dropped
+    tools: Optional[List[Any]] = None
+    tool_choice: Optional[Dict[str, Any]] = None
+
+    def unsupported(self) -> Optional[tuple]:
+        """(param, message) for a field this server would silently answer wrong, else None."""
+        if self.tools:
+            return "tools", (
+                "Client tools ('tools') are not supported by this server; Claude would answer "
+                "in plain text instead of calling them. Remove it from the request."
+            )
+        if (self.tool_choice or {}).get("type") in ("any", "tool"):
+            return "tool_choice", "tool_choice requires tools, which this server does not support."
+        return None
 
     def system_text(self) -> Optional[str]:
         """System prompt as one string, joining text blocks if a list was sent."""
