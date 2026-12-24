@@ -59,7 +59,14 @@ It runs on the official [Claude Agent SDK](https://pypi.org/project/claude-agent
 
 ## Version
 
-**Current Version:** 4.0.0
+**Current Version:** 4.1.0
+- **Security fix, please upgrade:** `@/path` text in a prompt was expanded into that file's contents, so any API caller could read files the server user can read. Prompts are now sent verbatim.
+- **Token-by-token streaming** on `/v1/chat/completions`, `/v1/messages` and `/v1/responses`. Before, the reply arrived in one chunk.
+- **`MAX_CONCURRENT_RUNS`** (default 4) caps CLI processes. Extra requests queue for up to 60 s, then get a 503 with `Retry-After`.
+- **`REJECT_UNSUPPORTED_PARAMS=true`** returns a 400 for `tools` and JSON mode instead of logging a warning.
+- **`claude-relay doctor`** checks the login and settings.
+
+**4.0.0:**
 - **Safer defaults:** CORS allows no origins (`CORS_ORIGINS=[]`), and a `Host` allow-list (`ALLOWED_HOSTS`) blocks DNS rebinding. Claude Code tools need `ALLOW_TOOLS=true` on the server as well as `"enable_tools": true` in the request.
 - **Real model names:** responses report the model that actually answered. The default is `sonnet`, and non-Claude names like `gpt-4o` get a 400 unless `MODEL_ALIASES` maps them.
 - **New `/v1/responses` endpoint** (OpenAI Responses API, text only, with streaming). `/v1/messages` streams for real and returns Anthropic-style errors.
